@@ -1,0 +1,44 @@
+name: Update mountain forecast
+on:
+  workflow_dispatch:
+  schedule:
+    # 09:27 and 21:27 Japan time; adjust once actual runtime is known.
+    - cron: '0 8,20 * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: mountain-weather-pages
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install ECMWF libraries
+        run: python -m pip install -r requirements.txt
+      - name: Download and extract all 85 forecast steps
+        run: python weather.py --source ecmwf
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Save SQLite database for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: weather-sqlite
+          path: weather.db
+          retention-days: 7
+      - name: Package HTML
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
