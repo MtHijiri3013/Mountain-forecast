@@ -1,16 +1,27 @@
 name: Update mountain forecast
+
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Forecast update mode
+        type: choice
+        options: [full, short]
+        default: full
   schedule:
-    # 09:27 and 21:27 Japan time; adjust once actual runtime is known.
+    # Full: 05:00 and 17:00 JST; short: 10:00 and 22:00 JST.
     - cron: '0 8,20 * * *'
+    - cron: '0 1,13 * * *'
+
 permissions:
   contents: read
   pages: write
   id-token: write
+
 concurrency:
   group: mountain-weather-pages
   cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -18,6 +29,8 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      UPDATE_MODE: ${{ (github.event.schedule == '0 1,13 * * *' || inputs.mode == 'short') && 'short' || 'full' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -26,14 +39,26 @@ jobs:
       - name: Install ECMWF libraries
         run: python -m pip install -r requirements.txt
       - name: Download and extract all 85 forecast steps
+        if: env.UPDATE_MODE == 'full'
         run: python weather.py --source ecmwf
+      - name: Update the overlap with the short ECMWF run
+        if: env.UPDATE_MODE == 'short'
+        run: python weather_short.py
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Save SQLite database for inspection
+        if: env.UPDATE_MODE == 'full'
         uses: actions/upload-artifact@v4
         with:
           name: weather-sqlite
           path: weather.db
+          retention-days: 7
+      - name: Save the short-run SQLite database for inspection
+        if: env.UPDATE_MODE == 'short'
+        uses: actions/upload-artifact@v4
+        with:
+          name: weather-short-sqlite
+          path: weather-short.db
           retention-days: 7
       - name: Package HTML
         uses: actions/upload-pages-artifact@v4
