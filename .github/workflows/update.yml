@@ -1,3 +1,4 @@
+
 name: Update mountain forecast
 
 on:
@@ -15,20 +16,17 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: mountain-weather-pages
   cancel-in-progress: false
 
 jobs:
-  update:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      pages_artifact: ${{ steps.artifact_name.outputs.name }}
     env:
       UPDATE_MODE: ${{ (github.event.schedule == '0 1,13 * * *' || inputs.mode == 'short') && 'short' || 'full' }}
     steps:
@@ -44,8 +42,6 @@ jobs:
       - name: Update the overlap with the short ECMWF run
         if: env.UPDATE_MODE == 'short'
         run: python weather_short.py
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
       - name: Save SQLite database for inspection
         if: env.UPDATE_MODE == 'full'
         uses: actions/upload-artifact@v4
@@ -53,6 +49,7 @@ jobs:
           name: weather-sqlite
           path: weather.db
           retention-days: 7
+          overwrite: true
       - name: Save the short-run SQLite database for inspection
         if: env.UPDATE_MODE == 'short'
         uses: actions/upload-artifact@v4
@@ -60,10 +57,55 @@ jobs:
           name: weather-short-sqlite
           path: weather-short.db
           retention-days: 7
+          overwrite: true
+      - name: Set the Pages artifact name for this build attempt
+        id: artifact_name
+        run: echo "name=github-pages-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - name: Package HTML
         uses: actions/upload-pages-artifact@v4
         with:
+          name: ${{ steps.artifact_name.outputs.name }}
           path: public
+          retention-days: 2
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Wait for the Pages artifact to be listed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT: ${{ needs.build.outputs.pages_artifact }}
+        run: |
+          set -euo pipefail
+          : "${PAGES_ARTIFACT:?Missing build artifact name}"
+          for attempt in {1..12}; do
+            if names="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+                --jq '.artifacts[] | select(.expired == false) | .name')"; then
+              if grep -Fxq -- "$PAGES_ARTIFACT" <<< "$names"; then
+                echo "Found $PAGES_ARTIFACT (attempt $attempt)."
+                exit 0
+              fi
+            fi
+            echo "Waiting for $PAGES_ARTIFACT (attempt $attempt/12)."
+            if (( attempt < 12 )); then sleep 5; fi
+          done
+          echo "::error::Pages artifact not visible. Re-run the failed deploy job; do not fetch ECMWF again."
+          exit 1
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.pages_artifact }}
