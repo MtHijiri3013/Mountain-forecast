@@ -110,6 +110,9 @@ function dateLabel(s){
 }
 const JST=s=>dateLabel(s)+" "+s.slice(11,16);
 $("run").textContent="予報初期時刻: "+JST(data.run)+" JST";
+if(data.short_run){
+  $("run").textContent="予報初期時刻: 長期 "+JST(data.run)+" JST ／ 短期 "+JST(data.short_run)+" JST（"+JST(data.short_first_valid)+"〜"+JST(data.short_last_valid)+"を更新）";
+}
 $("generated").textContent="HTML生成: "+JST(data.generated)+" JST";
 if(data.preview){$("notice").className="warn";$("notice").textContent="実データ動作確認用：1時点のみ。15日予報としては使用できません。";}
 else if(Date.now()-Date.parse(data.generated)>24*3600000){$("notice").className="warn";$("notice").textContent="取得から24時間以上経過した予報です。";}
@@ -134,7 +137,7 @@ function val(m,fr,p,t,l){let i=fieldIndex(m,p,t,l);return i<0?null:fr[2][i]?.[0]
 const number=v=>typeof v==="number"&&Number.isFinite(v);
 const fmt=(v,n=1)=>number(v)?v.toFixed(n):"—";
 function cloud(m,fr,p){const v=val(m,fr,p);return number(v)?v*100:null;}
-function rain(m,fr,p){let i=fieldIndex(m,p,"surface");if(i<0)return null;let q=fr[2][i];if(!q||!number(q[0]))return null;
+function rain(m,fr,p){if(m.interval_mm)return m.interval_mm[String(fr[0])]?.[p]??null;let i=fieldIndex(m,p,"surface");if(i<0)return null;let q=fr[2][i];if(!q||!number(q[0]))return null;
  if(fr[0]===0)return null;
  let prev=m.frames.findLast(f=>f[0]<fr[0]);if(!prev)return null;
  if(q[1]===prev[0])return q[0]*1000;
