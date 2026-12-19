@@ -1,3 +1,4 @@
+
 """ECMWF IFS 0.25° medium-range control: 0–360h, selected pressure levels and all surface/soil fields."""
 from __future__ import annotations
 
@@ -108,6 +109,22 @@ def extract(path, locations, step, run):
         raise RuntimeError("Missing surface/soil fields")
     return result
 
+class IndexedTransferError(RuntimeError):
+    """The public data endpoint returned an incomplete or incompatible response."""
+
+TRANSFER_ERRORS = (
+    requests.Timeout, requests.ConnectionError,
+    requests.exceptions.ChunkedEncodingError, IndexedTransferError,
+)
+
+def switch_source_ok(exc):
+    if isinstance(exc, TRANSFER_ERRORS):
+        return True
+    if isinstance(exc, requests.HTTPError):
+        # Missing replica object or transient service error, not auth/throttling.
+        return exc.response is not None and exc.response.status_code in {404, 500, 502, 503, 504}
+    return False
+
 def range_get(url, start, end):
     """Fetch one contiguous indexed byte range, avoiding multi-part HTTP parsing."""
     for attempt in range(4):
@@ -124,29 +141,34 @@ def range_get(url, start, end):
                 continue
             response.raise_for_status()
             if response.status_code != 206 or not response.headers.get("Content-Range", "").startswith(f"bytes {start}-{end}/"):
-                raise RuntimeError(f"Unexpected response to indexed range {start}-{end}")
+                raise IndexedTransferError(f"Unexpected response to indexed range {start}-{end}")
             if len(response.content) != end - start + 1:
-                raise RuntimeError(f"Incomplete range {start}-{end}")
+                raise IndexedTransferError(f"Incomplete range {start}-{end}")
             return response.content
-        except (requests.Timeout, requests.ConnectionError):
+        except TRANSFER_ERRORS as exc:
             if attempt == 3:
                 raise
-            time.sleep(5 * (2 ** attempt))
+            delay = 5 * (2 ** attempt)
+            print(f"Range {start}-{end}: {type(exc).__name__}, retry in {delay}s", flush=True)
+            time.sleep(delay)
     raise RuntimeError("Range download failed")
 
-def fetch_ecmwf_step(run, step, path):
-    """Use ECMWF's public GRIB index to select exact fields before transfer."""
+def fetch_indexed_step(client, run, step, path, source):
+    """Read each origin's own index; offsets are never shared between origins."""
     day = run.strftime("%Y%m%d")
     hour = run.strftime("%H")
-    base = (f"https://data.ecmwf.int/forecasts/{day}/{hour}z/ifs/0p25/oper/"
+    base = (f"{client.url.rstrip('/')}/{day}/{hour}z/ifs/0p25/oper/"
             f"{day}{hour}0000-{step}h-oper-fc")
     response = requests.get(base + ".index", timeout=(20, 60))
     response.raise_for_status()
-    entries = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    try:
+        entries = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    except (ValueError, UnicodeError) as exc:
+        raise IndexedTransferError("Invalid ECMWF index") from exc
     wanted = [e for e in entries if e["levtype"] != "pl" or
               int(e["levelist"]) in PRESSURE_LEVELS]
     if not wanted:
-        raise RuntimeError("No fields found in ECMWF index")
+        raise IndexedTransferError("No fields found in ECMWF index")
     # Merge adjacent selected GRIB records into a single ordinary Range request.
     ranges = []
     for e in sorted(wanted, key=lambda x: x["_offset"]):
@@ -156,20 +178,26 @@ def fetch_ecmwf_step(run, step, path):
             ranges[-1] = (ranges[-1][0], end)
         else:
             ranges.append((start, end))
-    print(f"{step:03d}h: {len(wanted)} indexed fields in {len(ranges)} ranges", flush=True)
+    print(f"{step:03d}h [{source}]: {len(wanted)} indexed fields in {len(ranges)} ranges", flush=True)
     def get_range(interval):
         return range_get(base + ".grib2", *interval)
     # Only three concurrent requests; process one forecast time at a time.
-    with ThreadPoolExecutor(max_workers=3) as pool, path.open("wb") as output:
-        for chunk in pool.map(get_range, ranges):
-            output.write(chunk)
-    if path.stat().st_size != sum(int(e["_length"]) for e in wanted):
-        raise RuntimeError("Indexed download length mismatch")
+    # Never hand a partial GRIB to the decoder or combine bytes across origins.
+    partial = path.with_suffix(".part")
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool, partial.open("wb") as output:
+            for chunk in pool.map(get_range, ranges):
+                output.write(chunk)
+        if partial.stat().st_size != sum(int(e["_length"]) for e in wanted):
+            raise IndexedTransferError("Indexed download length mismatch")
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
     return path.stat().st_size
 
 def fetch_step(client, run, step, path, source):
-    if source == "ecmwf":
-        return fetch_ecmwf_step(run, step, path)
+    if source in {"ecmwf", "aws"}:
+        return fetch_indexed_step(client, run, step, path, source)
     # Other ECMWF official mirrors still use the public client interface.
     common = dict(date=run.strftime("%Y%m%d"), time=run.hour,
                   stream="oper", type="fc", step=step)
@@ -225,6 +253,38 @@ def render(db, locations, run, out, preview):
     tmp.write_text(src.replace("__FORECAST_PAYLOAD__",packed),encoding="utf-8")
     tmp.replace(out)
 
+def make_client(source):
+    return Client(source=source, model="ifs", resol="0p25",
+                  maximum_retries=3, retry_after=30)
+
+def select_run(source):
+    client = make_client(source)
+    try:
+        run = client.latest(stream="oper", type="fc", step=360)
+    except (requests.RequestException, IndexedTransferError) as exc:
+        if source != "ecmwf" or not switch_source_ok(exc):
+            raise
+        print(f"ECMWF catalogue unavailable ({exc}); checking official AWS replica", flush=True)
+        source = "aws"
+        client = make_client(source)
+        run = client.latest(stream="oper", type="fc", step=360)
+    return run.replace(tzinfo=timezone.utc), client, source
+
+def fetch_with_mirror(client, run, step, path, active_source, fallback_enabled):
+    try:
+        return fetch_step(client, run, step, path, active_source), client, active_source
+    except (requests.RequestException, IndexedTransferError) as exc:
+        if not fallback_enabled or active_source != "ecmwf" or not switch_source_ok(exc):
+            raise
+        print(
+            f"{step:03d}h: official AWS replica after {type(exc).__name__}; "
+            f"same forecast initialization {run.isoformat()}",
+            flush=True,
+        )
+        client = make_client("aws")
+        size = fetch_step(client, run, step, path, "aws")
+        return size, client, "aws"
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--test",action="store_true",help="download one forecast time only, don't publish the output")
@@ -246,8 +306,7 @@ def main():
             finally:
                 ec.codes_release(gid)
     else:
-        client=Client(source=args.source,model="ifs",resol="0p25",maximum_retries=3,retry_after=30)
-        run=client.latest(stream="oper",type="fc",step=360).replace(tzinfo=timezone.utc)
+        run, client, active_source = select_run(args.source)
     print("Forecast initialization UTC:",run,flush=True)
     # Keep preview files distinct from production.
     dbpath=args.db if not preview else args.db.with_name("preview.db")
@@ -262,7 +321,9 @@ def main():
                     rows=extract(args.local_grib,locations,step,run)
                 else:
                     start = time.monotonic()
-                    downloaded = fetch_step(client, run, step, path, args.source)
+                    downloaded, client, active_source = fetch_with_mirror(
+                        client, run, step, path, active_source, fallback_enabled=(args.source == "ecmwf")
+                    )
                     download_seconds = time.monotonic() - start
                     rows=extract(path,locations,step,run)
                     extract_seconds = time.monotonic() - start - download_seconds
