@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>山岳天気</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f8;--card:#fff;--fg:#1d2933;--muted:#516574;--line:#d7e0e5;--accent:#176b76;--soft:#e5f2f5}
+@media(prefers-color-scheme:dark){:root{--bg:#141c22;--card:#1f2b33;--fg:#e8edf0;--muted:#b0c0c8;--line:#394b55;--accent:#6bd3d7;--soft:#293e46}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,sans-serif}main{max-width:1100px;margin:auto;padding:16px}header{padding:8px 0 16px}h1{font-size:27px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}p{margin:5px 0;color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:13px;margin:12px 0}.controls{display:flex;flex-wrap:wrap;gap:12px}label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:4px;flex:1;min-width:110px}select{width:100%;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px;font-size:16px}nav{display:flex;gap:8px;margin:10px 0}button{font:inherit;font-weight:600;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);flex:1}button.active{background:var(--soft);color:var(--accent);border-color:var(--accent)}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}thead{background:var(--soft);color:var(--accent)}td,th{font-size:13px;padding:9px 10px;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:var(--card)}th:first-child{background:var(--soft)}.small{font-size:12px}.warn{background:#fff0d3;color:#6a4810;border-radius:8px;padding:8px;margin-top:8px}.hidden{display:none}footer{font-size:12px;color:var(--muted);padding:16px 0}a{color:var(--accent)}
+
+
+/* 幅の狭い画面でも表を残し、表の枠内だけで横スクロール */
+.table-swipe-hint{display:none}
+@media(max-width:980px){
+  .table-swipe-hint{display:block;font-size:12px;margin:8px 0 5px}
+  #forecastPanel .scroll{overscroll-behavior-x:contain}
+}
+/* 温度と微量の降水・降雪水量。通常色は端末の表示テーマに従う。 */
+:root{
+  --temp-red:#b91c1c;--temp-orange:#a24100;--temp-pale-blue:#2c6788;
+  --temp-blue:#1853b3;--temp-navy:#152e69;--temp-purple:#6b2b99;--trace:#66727e;
+}
+@media(prefers-color-scheme:dark){:root{
+  --temp-red:#ff8989;--temp-orange:#ffb060;--temp-pale-blue:#a6dbfa;
+  --temp-blue:#78b8ff;--temp-navy:#9caaff;--temp-purple:#dda8ff;--trace:#9ea9b4;
+}}
+.temp-red{color:var(--temp-red);font-weight:700}.temp-orange{color:var(--temp-orange);font-weight:700}
+.temp-pale-blue{color:var(--temp-pale-blue);font-weight:700}.temp-blue{color:var(--temp-blue);font-weight:700}
+.temp-navy{color:var(--temp-navy);font-weight:700}.temp-purple{color:var(--temp-purple);font-weight:700}
+.trace{color:var(--trace)}
+
+/* 細かい予報は同じ時間軸で：スクロールしても左の目盛りは残る */
+#trendPanel:not(.hidden){display:block}
+#trendPanel summary{font-weight:700;cursor:pointer}
+.trend-sub{font-size:12px}
+.trend-scaffold{display:grid;grid-template-columns:69px minmax(0,1fr);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:12px;background:var(--card)}
+.trend-scaffold svg{display:block;color:var(--fg);fill:var(--muted);font:11px system-ui,sans-serif}
+.trend-scaffold .axis{width:69px;border-right:1px solid var(--line);background:var(--bg)}
+.trend-scroll{min-width:0;overflow-x:auto;overscroll-behavior-x:contain}
+.trend-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.trend-readout{margin-top:10px;padding:8px 10px;background:var(--soft);border-radius:8px;font-size:13px}
+.trend-readout b{margin-right:10px;white-space:nowrap}
+.trend-values{display:inline-flex;flex-wrap:wrap;gap:3px 12px}
+.trend-values span{white-space:nowrap}
+.trend-grid{stroke:var(--line);fill:none}
+.trend-day{stroke:var(--muted);opacity:.45}
+.trend-cursor{stroke:var(--accent);stroke-width:1.5;stroke-dasharray:3 3}
+.trend-wind{color:#087d76}
+.trend-temp{color:#ba4d22}
+.trend-rain{color:#246de2}
+.trend-snow{color:#7d51b2}
+@media(prefers-color-scheme:dark){
+ .trend-wind{color:#6bd3bd}.trend-temp{color:#ffab86}
+ .trend-rain{color:#80b6ff}.trend-snow{color:#c6a2fb}
+}
+
+:root{--wind-orange:#a24100;--wind-red:#b91c1c;--cloud-ink:#303945;--cloud-empty:#f7f9fb;--cloud-missing:#9da7af}
+@media(prefers-color-scheme:dark){:root{--wind-orange:#ffb060;--wind-red:#ff8989;--cloud-ink:#d9e1e6;--cloud-empty:#212a32;--cloud-missing:#8196a3}}
+.wind-orange{color:var(--wind-orange);font-weight:700}
+.wind-red{color:var(--wind-red);font-weight:700}
+.trend-legend{display:flex;flex-wrap:wrap;gap:5px 14px;font-size:12px;margin:9px 0}
+.trend-legend span{white-space:nowrap}
+.legend-swatch{background:currentColor;border-radius:2px;display:inline-block;width:10px;height:10px;margin-right:4px}
+.cloud-scale{display:inline-block;background:linear-gradient(to right,var(--cloud-empty),var(--cloud-ink));border:1px solid var(--line);border-radius:2px;width:44px;height:10px;vertical-align:middle;margin:0 3px}
+
+/* 点と接続線を分離。ダークテーマでは接続線だけ明るい無彩色に反転。 */
+:root{--trend-connector:#000}
+@media(prefers-color-scheme:dark){:root{--trend-connector:#e8edf0}}
+.trend-point-default{color:var(--fg)}
+
+.compare-partial{display:block;color:var(--muted);font-size:10px;line-height:1.35}
+#forecastPanel.daily-compare th{min-width:76px}
+</style></head><body><main>
+<header><h1>山岳天気</h1><p id="run"></p><p id="generated" class="small"></p><p class="small">ECMWF IFS 0.25°・決定論予報 / 日本時間 / 15日先まで</p><div id="notice" class="hidden"></div></header>
+<nav><button id="detailButton" class="active">地点別</button><button id="compareButton">山の比較</button><button id="rawButton">全指標</button></nav>
+<section class="card"><div class="controls">
+<label id="mountainLabel">山<select id="mountain"></select></label>
+<label id="pressureLabel">気圧面<select id="pressure"></select></label>
+<label id="dayLabel">日付<select id="day"></select></label>
+<label id="fieldLabel" class="hidden">気象指標<select id="field"></select></label>
+</div><p id="mountainInfo" class="small"></p></section>
+
+<details class="card" id="trendPanel" open>
+  <summary>3時間ごとの予報グラフ</summary>
+  <p id="trendScope" class="trend-sub"></p>
+  <p class="trend-sub">山・気圧面に連動。日付の選択は下の表だけに適用。横に動かして、時刻をタップすると数値が出ます。</p>
+  <div class="trend-legend" id="trendLegend" aria-label="凡例">
+    <span>雲量 0% <i class="cloud-scale" aria-hidden="true"></i> 100%</span>
+    <span class="trend-rain"><i class="legend-swatch" aria-hidden="true"></i>総降水</span>
+    <span class="trend-snow"><i class="legend-swatch" aria-hidden="true"></i>降雪水量</span>
+    <span class="wind-orange">風速 10以上</span><span class="wind-red">20以上（m/s）</span>
+  </div>
+  <div class="trend-readout" id="trendReadout" aria-live="polite"></div>
+  <div class="trend-scaffold" id="trendPlot">
+    <svg class="axis" id="trendAxes" height="436" viewBox="0 0 69 436" aria-hidden="true"></svg>
+    <div class="trend-scroll" id="trendScroll" tabindex="0" role="region" aria-label="3時間ごとのグラフ。左右矢印キーで時刻を選択">
+      <svg id="trendSvg" height="436" role="img" aria-label="上層・中層・下層の雲量、風速、気温、区間降水、区間降雪水量の時系列グラフ"></svg>
+    </div>
+  </div>
+</details>
+<section class="card" id="forecastPanel"><h2 id="title"></h2><p id="description" class="small"></p><p class="table-swipe-hint">表を横にスワイプすると、右側の項目を見られます。</p><div class="scroll" tabindex="0" role="region" aria-label="予報の表"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div></section>
+<footer>データ: ECMWF Open Data (CC BY 4.0) <a href="https://www.ecmwf.int/en/forecasts/datasets/open-data">出典</a> / 山頂座標: 国土地理院 日本の主な山岳標高。数値は最寄り格子のモデル値で、現地観測・山頂そのものの予報ではありません。気圧面高度は時刻で変動。圧力面がモデル地表以下の場合の値は利用しないでください。オフライン時は更新時刻をご確認ください。</footer>
+</main><script id="forecastData" type="application/json">__FORECAST_PAYLOAD__</script><script>
+"use strict";
+const data=JSON.parse(document.getElementById("forecastData").textContent);
+const $=id=>document.getElementById(id);
+const names=Object.keys(data.mountains);
+let mode="detail";
+function dateLabel(s){
+  const [y,m,d]=s.slice(0,10).split("-").map(Number);
+  const w="日月火水木金土"[new Date(Date.UTC(y,m-1,d)).getUTCDay()];
+  return s.slice(5,10).replace("-","/")+"("+w+")";
+}
+const JST=s=>dateLabel(s)+" "+s.slice(11,16);
+$("run").textContent="予報初期時刻: "+JST(data.run)+" JST";
+$("generated").textContent="HTML生成: "+JST(data.generated)+" JST";
+if(data.preview){$("notice").className="warn";$("notice").textContent="実データ動作確認用：1時点のみ。15日予報としては使用できません。";}
+else if(Date.now()-Date.parse(data.generated)>24*3600000){$("notice").className="warn";$("notice").textContent="取得から24時間以上経過した予報です。";}
+function option(sel,items,value){sel.replaceChildren();for(const [v,l] of items){const o=document.createElement("option");o.value=v;o.textContent=l;sel.append(o);}if([...sel.options].some(o=>o.value===value))sel.value=value;}
+option($("mountain"),names.map(n=>[n,n]),names[0]);
+function mtn(){return data.mountains[$("mountain").value];}
+function days(m){return [...new Set(m.frames.map(f=>f[1].slice(0,10)))];}
+function setControls(){
+ const m=mtn(),prevDay=$("day").value,prevP=$("pressure").value,prevField=$("field").value;
+ const levels=[...new Set(m.fields.filter(f=>f[2]==="isobaricInhPa"&&f[0]==="t").map(f=>f[3]))].sort((a,b)=>b-a);
+ option($("pressure"),levels.map(n=>[n,n+" hPa"]),prevP||"700");
+  const dates=mode==="compare"?[...new Set(names.flatMap(n=>days(data.mountains[n])))].sort():days(m);
+  const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+  const fallback=dates.includes(today)?today:dates[0];
+  const allowAll=mode!=="compare";
+  const selected=dates.includes(prevDay)||(allowAll&&prevDay==="all")?prevDay:fallback;
+  option($("day"),[...(allowAll?[["all","全日程"]]:[]),...dates.map(d=>[d,dateLabel(d)])],selected);
+ option($("field"),m.fields.map((f,i)=>[String(i),f[0]+" · "+f[2]+" "+f[3]+" · "+f[5]]),prevField);
+}
+function fieldIndex(m,param,type,level){return m.fields.findIndex(f=>f[0]===param&&(!type||f[2]===type)&&(level==null||String(f[3])===String(level)));}
+function val(m,fr,p,t,l){let i=fieldIndex(m,p,t,l);return i<0?null:fr[2][i]?.[0]??null;}
+const number=v=>typeof v==="number"&&Number.isFinite(v);
+const fmt=(v,n=1)=>number(v)?v.toFixed(n):"—";
+function cloud(m,fr,p){const v=val(m,fr,p);return number(v)?v*100:null;}
+function rain(m,fr,p){let i=fieldIndex(m,p,"surface");if(i<0)return null;let q=fr[2][i];if(!q||!number(q[0]))return null;
+ if(fr[0]===0)return null;
+ let prev=m.frames.findLast(f=>f[0]<fr[0]);if(!prev)return null;
+ if(q[1]===prev[0])return q[0]*1000;
+ let last=prev[2][i];if(last&&q[1]===last[1]&&number(last[0])&&q[2]>last[2])return Math.max(0,q[0]-last[0])*1000;
+ if(prev[0]===0&&q[1]===0)return q[0]*1000;
+ return null;}
+function metrics(m,fr){
+ const lev=$("pressure").value,T=val(m,fr,"t","isobaricInhPa",lev),u=val(m,fr,"u","isobaricInhPa",lev),v=val(m,fr,"v","isobaricInhPa",lev),rh=val(m,fr,"r","isobaricInhPa",lev),gh=val(m,fr,"gh","isobaricInhPa",lev),z=val(m,fr,"z","isobaricInhPa",lev),sp=val(m,fr,"sp");
+ let speed=number(u)&&number(v)?Math.hypot(u,v):null;
+ let direction=number(speed)&&speed>0.01?(Math.atan2(-u,-v)*180/Math.PI+360)%360:null;
+ const winds=["北","北北東","北東","東北東","東","東南東","南東","南南東","南","南南西","南西","西南西","西","西北西","北西","北北西"];
+ let below=number(sp)&&Number(lev)*100>sp;
+ return [below?"地表以下":fmt(number(T)?T-273.15:null),below?"—":fmt(speed),below?"—":number(direction)?winds[Math.round(direction/22.5)%16]+" "+fmt(direction,0)+"°":"—",below?"—":fmt(rh,0),fmt(number(gh)?gh:number(z)?z/9.80665:null,0),fmt(cloud(m,fr,"lcc"),0),fmt(cloud(m,fr,"mcc"),0),fmt(cloud(m,fr,"hcc"),0),fmt(rain(m,fr,"tp"),2),fmt(rain(m,fr,"sf"),2)];
+}
+function tempTone(v){
+  if(v==="—"||v==="地表以下"||v==="")return "";
+  const n=Number(v);
+  if(!Number.isFinite(n))return "";
+  if(n>=30)return "temp-red";
+  if(n>=25)return "temp-orange";
+  if(n<=-15)return "temp-purple";
+  if(n<=-10)return "temp-navy";
+  if(n<=-5)return "temp-blue";
+  if(n<0)return "temp-pale-blue";
+  return "";
+}
+function windTone(v){
+  if(v==="—"||v==="地表以下"||v==="")return "";
+  const n=Number(v);
+  return n>=20?"wind-red":n>=10?"wind-orange":"";
+}
+function ratesFor(m,fr){
+  const i=m.frames.indexOf(fr);
+  const prev=i>0?m.frames[i-1]:null;
+  const h=prev?fr[0]-prev[0]:0;
+  return h>0?["tp","sf"].map(key=>{
+    const x=rain(m,fr,key);
+    return number(x)?x/h:null;
+  }):[null,null];
+}
+function traceTone(rate){return number(rate)&&rate>=0&&rate<=0.1+1e-9?"trace":"";}
+function metricTones(m,fr,values){
+  const [tp,sf]=ratesFor(m,fr);
+  return {1:tempTone(values[0]),2:windTone(values[1]),9:traceTone(tp),10:traceTone(sf)};
+}
+function table(headers,rows,tones=[]){
+ const head=$("head"),body=$("rows");head.replaceChildren();body.replaceChildren();let tr=document.createElement("tr");
+ for(const val of headers){let th=document.createElement("th");th.textContent=val;tr.append(th);}head.append(tr);
+ for(const [i,values] of rows.entries()){let r=document.createElement("tr");for(const [j,value] of values.entries()){let td=document.createElement("td");
+    if(Array.isArray(value)){
+      for(const part of value){const element=document.createElement("span");if(part.cls)element.className=part.cls;element.textContent=part.text;td.append(element);}
+    }else{td.textContent=value;}
+    if(tones[i]?.[j])td.className=tones[i][j];r.append(td);}body.append(r);}
+}
+
+
+const trendSeries=[
+ {label:"風速",unit:"m/s",idx:1,cls:"trend-wind",steps:[2,5,10,15,20],min:5},
+ {label:"気温",unit:"℃",idx:0,cls:"trend-temp",steps:[2,5,10,15,20],min:4,lineZero:true},
+ {label:"降水",unit:"mm/区間",idx:8,cls:"trend-rain",steps:[.25,.5,1,2,5,10,20,30,50],min:1,bar:true},
+ {label:"降雪水量",unit:"mm/区間",idx:9,cls:"trend-snow",steps:[.25,.5,1,2,5,10,20,30,50],min:1,bar:true},
+];
+let trendKey="";
+function renderTrend(){
+ const show=mode==="detail";
+ $("trendPanel").classList.toggle("hidden",!show);
+ if(!show)return;
+ const key=$("mountain").value+"|"+$("pressure").value;
+ if(key===trendKey)return;
+ trendKey=key;
+ const m=mtn(), frames=m.frames.filter(f=>f[0]>=0&&f[0]<=144&&f[0]%3===0);
+ const svg=$("trendSvg"), axes=$("trendAxes"), scroll=$("trendScroll");
+ const readout=$("trendReadout"), scope=$("trendScope");
+ svg.replaceChildren();axes.replaceChildren();readout.replaceChildren();
+ $("trendPlot").hidden=!frames.length;
+ readout.hidden=!frames.length;
+ if(!frames.length){scope.textContent="3時間刻みの予報データがありません。";return;}
+ const values=frames.map(f=>metrics(m,f)), first=frames[0], last=frames.at(-1);
+ const horizon=last[0]-first[0], width=Math.max(330,horizon*8+80), H=436, left=14, right=width-46;
+ const x=f=>left+(f[0]-first[0])/Math.max(3,horizon)*(right-left);
+ const html=(tag,root,content,klass)=>{
+   const el=document.createElement(tag);el.textContent=content;if(klass)el.className=klass;root.append(el);return el;
+ };
+ const shape=(tag,root,attrs={},content)=>{
+   const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+   for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
+   if(content!=null)el.textContent=content;root.append(el);return el;
+ };
+ const line=(root,x1,y1,x2,y2,cls="trend-grid")=>shape("line",root,{x1,y1,x2,y2,class:cls});
+ const tx=(root,x,y,s,extra={})=>shape("text",root,{x,y,...extra},s);
+ const toNum=v=>v==="—"||v==="地表以下"?null:Number(v);
+ svg.setAttribute("viewBox","0 0 "+width+" "+H);svg.setAttribute("width",width);
+ scope.textContent=$("mountain").value+" · "+$("pressure").value+" hPa ｜ "+JST(first[1])+" 〜 "+JST(last[1])+" JST";
+ for(let i=0;i<frames.length;i++){
+   const f=frames[i], tm=f[1].slice(11,16);
+   if(tm==="00:00"||tm==="12:00"||frames.length===1){
+     line(svg,x(f),22,x(f),410,tm==="00:00"?"trend-day":"trend-grid");
+     tx(svg,x(f)+3,411,tm==="00:00"?dateLabel(f[1]):tm);
+     if(tm==="00:00")tx(svg,x(f)+3,15,dateLabel(f[1]),{"font-weight":"700"});
+   }
+ }
+ // 同じ時刻の雲量を一列に。欠測は斜線で 0% と区別する。
+ const cloudRows=[
+   {label:"上層雲",idx:7},{label:"中層雲",idx:6},{label:"下層雲",idx:5},
+ ];
+ const defs=shape("defs",svg);
+ const hatch=shape("pattern",defs,{id:"cloudMissing",width:5,height:5,patternUnits:"userSpaceOnUse"});
+ shape("path",hatch,{d:"M-1 1 L1 -1 M0 5 L5 0 M4 6 L6 4",stroke:"var(--cloud-missing)","stroke-width":1});
+ const cellW=Math.min(24,(right-left)/Math.max(1,horizon/3));
+ cloudRows.forEach((layer,k)=>{
+   const Y=26+k*20;
+   tx(axes,5,Y+12,layer.label,{"font-weight":"700",fill:"var(--fg)"});
+   frames.forEach((f,i)=>{
+     const n=toNum(values[i][layer.idx]), a=x(f)-cellW/2+0.5;
+     shape("rect",svg,{x:a,y:Y,width:cellW-1,height:15,rx:1.5,fill:"var(--cloud-empty)",stroke:"var(--line)","stroke-width":0.5});
+     shape("rect",svg,{x:a,y:Y,width:cellW-1,height:15,rx:1.5,fill:number(n)?"var(--cloud-ink)":"url(#cloudMissing)",opacity:number(n)?Math.min(1,Math.max(0,n/100)):1});
+   });
+ });
+ const pointYs=[];
+ trendSeries.slice(0,3).forEach((series,k)=>{
+   const panel=k===2?{...series,label:"降水・降雪"}:series;
+   const yTop=108+k*99,yBottom=yTop+73;
+   let nums=values.map(v=>toNum(v[series.idx])).map(n=>number(n)?n:null);
+   const snow=series.bar?values.map(v=>toNum(v[trendSeries[3].idx])):[];
+   const valid=[...nums,...snow].filter(number);
+   const lo=series.lineZero&&valid.length?Math.min(...valid):0;
+   const hi=valid.length?Math.max(...valid):0;
+   const span=Math.max(series.min,hi-lo);
+   const step=series.steps.find(v=>v>=span/3)??Math.ceil(span/30)*10;
+   const min=series.lineZero?Math.floor(lo/step)*step:0;
+   const max=Math.max(min+2*step,Math.ceil(hi/step)*step);
+   const y=v=>yBottom-(v-min)/(max-min)*(yBottom-yTop);
+   tx(axes,5,yTop-6,panel.label,{"font-weight":"700",fill:"var(--fg)"});
+   tx(axes,5,yTop+9,series.unit,{"font-size":"8.5"});
+   for(let j=0;j<30;j++){
+     const v=min+j*step;
+     if(v>max+1e-8)break;
+     const Y=y(v);line(svg,left,Y,right,Y);
+     tx(axes,62,Y+4,String(Math.round(v*100)/100),{"text-anchor":"end"});
+   }
+   if(!valid.length)tx(svg,left+8,yTop+30,"この範囲に有効な値がありません");
+   if(series.lineZero&&min<0&&max>0)line(svg,left,y(0),right,y(0),"trend-day");
+   if(series.bar){
+     [nums,snow].forEach((samples,j)=>{
+       const klass=j===0?trendSeries[2].cls:trendSeries[3].cls;
+       samples.forEach((n,i)=>{
+         if(!number(n)||n<=0||!i||frames[i][0]-frames[i-1][0]!==3)return;
+         const a=x(frames[i-1]),b=x(frames[i]),half=(b-a)/2;
+         shape("rect",svg,{x:a+half*j+1,y:y(n),width:Math.max(1,half-2),height:Math.max(.8,yBottom-y(n)),rx:1.5,fill:"currentColor",class:klass,opacity:.78});
+       });
+     });
+   }else{
+     let d="", prev=null;
+     nums.forEach((n,i)=>{
+       if(!number(n)){prev=null;return;}
+       d+=(prev!==null&&frames[i][0]-prev===3?" L":" M")+x(frames[i])+" "+y(n);
+       prev=frames[i][0];
+     });
+     if(d)shape("path",svg,{d,fill:"none",stroke:"var(--trend-connector)","stroke-width":1.65,class:"trend-connector"});
+     nums.forEach((n,i)=>{
+       if(!number(n))return;
+       const tone=k===0?windTone(n):tempTone(n);
+       shape("circle",svg,{cx:x(frames[i]),cy:y(n),r:3,fill:"currentColor",stroke:"var(--card)","stroke-width":0.65,class:"trend-sample "+(tone||"trend-point-default")});
+     });
+   }
+   pointYs.push(nums.map(n=>number(n)?y(n):null));
+ });
+ tx(svg,left,430,"JST");
+ const cursor=line(svg,left,22,left,404,"trend-cursor");
+ const dots=trendSeries.slice(0,2).map(s=>shape("circle",svg,{r:4,fill:"currentColor",stroke:"var(--card)","stroke-width":1.5,class:s.cls}));
+ let selected=0;
+ function select(i,keepVisible=false){
+   selected=Math.max(0,Math.min(frames.length-1,i));
+   const f=frames[selected], X=x(f), v=values[selected];
+   cursor.setAttribute("x1",X);cursor.setAttribute("x2",X);
+   readout.replaceChildren();
+   html("b",readout,JST(f[1]));
+   const container=html("span",readout,"","trend-values");
+   trendSeries.forEach((s,j)=>{
+     const val=v[s.idx], unit=j===0?" m/s":j===1?" ℃":" mm";
+     const tone=j===0?windTone(val):j===1?tempTone(val):"";
+     html("span",container,s.label+" "+val+(val==="—"||val==="地表以下"?"":unit),tone);
+     if(!dots[j])return;
+     dots[j].setAttribute("class","trend-selected "+(tone||"trend-point-default"));
+     const Y=pointYs[j][selected];
+     dots[j].setAttribute("visibility",number(Y)?"visible":"hidden");
+     if(number(Y)){dots[j].setAttribute("cx",X);dots[j].setAttribute("cy",Y);}
+   });
+   html("div",readout,"雲量："+cloudRows.map(layer=>{
+     const n=v[layer.idx];
+     return layer.label+" "+n+(n==="—"?"":"%");
+   }).join("　"),"trend-sub");
+   if(selected>0)html("div",readout,"棒の区間："+JST(frames[selected-1][1])+" → "+JST(f[1]),"trend-sub");
+   if(keepVisible&&(X<scroll.scrollLeft+16||X>scroll.scrollLeft+scroll.clientWidth-16)){
+     scroll.scrollLeft=Math.max(0,X-scroll.clientWidth/2);
+   }
+ }
+ svg.onclick=event=>{
+   const box=svg.getBoundingClientRect(), X=(event.clientX-box.left)*width/box.width;
+   let i=0;
+   for(let j=1;j<frames.length;j++)if(Math.abs(x(frames[j])-X)<Math.abs(x(frames[i])-X))i=j;
+   select(i);
+ };
+ scroll.onkeydown=event=>{
+   if(event.key!=="ArrowLeft"&&event.key!=="ArrowRight")return;
+   event.preventDefault();select(selected+(event.key==="ArrowRight"?1:-1),true);
+ };
+ scroll.scrollLeft=0;select(0);
+}
+function compareRange(samples,idx,precision,tone=()=>"" ){
+ const nums=samples.map(v=>v[idx]).filter(v=>typeof v==="string"&&v!==""&&Number.isFinite(Number(v))).map(Number);
+ if(!nums.length)return "—";
+ const a=Math.min(...nums),b=Math.max(...nums);
+ const text=v=>(Object.is(v,-0)?0:v).toFixed(precision);
+ if(a===b)return [{text:text(a),cls:tone(a)}];
+ return [{text:text(a),cls:tone(a)},{text:"〜"},{text:text(b),cls:tone(b)}];
+}
+function compareTotal(m,day,param){
+ const start=Date.parse(day+"T00:00:00+09:00"), end=start+24*3600000;
+ let total=0, covered=0;
+ for(let i=1;i<m.frames.length;i++){
+   const prev=m.frames[i-1], f=m.frames[i];
+   const a=Date.parse(prev[1]),b=Date.parse(f[1]);
+   if(!(a>=start&&b<=end&&b>a))continue;
+   const v=rain(m,f,param);
+   if(!number(v))continue;
+   total+=v;covered+=(b-a)/3600000;
+ }
+ return {total:covered?total:null,covered};
+}
+function totalParts(result){
+ const {total,covered}=result;
+ if(!number(total))return "—";
+ const label=fmt(total,2);
+ const parts=[{text:label,cls:Number(label)===0?"trace":""}];
+ if(covered<24)parts.push({text:"部分 "+fmt(covered,0)+"/24h",cls:"compare-partial"});
+ return parts;
+}
+function render(){
+ renderTrend();
+ $("forecastPanel").classList.toggle("daily-compare",mode==="compare");
+
+
+ const m=mtn(),day=$("day").value,rows=m.frames.filter(f=>day==="all"||f[1].startsWith(day));
+ $("mountainInfo").textContent=mode==="compare"?"選択した日付・気圧面で比較（日本時間）":m.elevation+" m / 格子 "+(m.grid?m.grid.slice(0,2).map(v=>fmt(v,3)).join(", ")+"（山頂から"+fmt(m.grid[2],1)+" km）":"なし");
+ const cols=["気温 ℃","平均風 m/s","風向","湿度 %","気圧面高度 m","下層雲 %","中層雲 %","上層雲 %","区間降水 mm","区間降雪水量 mm"];
+ if(mode==="detail"){$("title").textContent=$("mountain").value+" · "+$("pressure").value+" hPa";
+ $("description").textContent="気温・風・湿度は選択気圧面。雲量・降水は地表／大気柱。区間値は前時刻からの差分。降水・降雪水量は区間平均0.1 mm/h以下を薄く表示。";
+ const values=rows.map(f=>metrics(m,f));
+  table(["日時 JST",...cols],rows.map((f,i)=>[JST(f[1]),...values[i]]),rows.map((f,i)=>metricTones(m,f,values[i])));
+ }
+ else if(mode==="compare"){$("title").textContent="山岳比較 · "+$("pressure").value+" hPa";
+  $("description").textContent=dateLabel(day)+" JST｜気温・風速などはその日の予報時刻の最小〜最大。総降水・降雪水量は0:00〜翌0:00の合計。日境界をまたぐ区間や欠測は加えず、部分は集計できた時間を表示。風速は選択気圧面の平均風で、瞬間風速ではありません。";
+  const dailyCols=["気温 ℃","風速 m/s","湿度 %","下層雲 %","中層雲 %","上層雲 %","気圧面高度 m","総降水 mm","降雪水量 mm"];
+  const comparison=names.map(n=>{
+    const x=data.mountains[n],samples=x.frames.filter(f=>f[1].startsWith(day)).map(f=>metrics(x,f));
+    return [n,compareRange(samples,0,1,tempTone),compareRange(samples,1,1,windTone),compareRange(samples,3,0),
+      compareRange(samples,5,0),compareRange(samples,6,0),compareRange(samples,7,0),compareRange(samples,4,0),
+      totalParts(compareTotal(x,day,"tp")),totalParts(compareTotal(x,day,"sf"))];
+  });
+  table(["山",...dailyCols],comparison);}
+ else{let i=Number($("field").value),f=m.fields[i];$("title").textContent=f?f[0]+" · "+f[1]:"データなし";
+ $("description").textContent=f?f[2]+" "+f[3]+" · "+f[4]+" · 元単位 "+f[5]+"（換算前）":"";
+ table(["日時 JST","値","開始h","終了h"],rows.map(fr=>{let q=fr[2][i];return [JST(fr[1]),q&&number(q[0])?q[0]:"—",q?.[1]??"—",q?.[2]??"—"]}));}
+}
+function setMode(next){mode=next;for(let x of ["detail","compare","raw"])$(x+"Button").classList.toggle("active",x===mode);
+ $("mountainLabel").classList.toggle("hidden",mode==="compare");
+ $("pressureLabel").classList.toggle("hidden",mode==="raw");
+ $("fieldLabel").classList.toggle("hidden",mode!=="raw");
+  setControls();render();}
+$("mountain").onchange=()=>{setControls();render();};$("pressure").onchange=render;$("day").onchange=render;$("field").onchange=render;
+$("detailButton").onclick=()=>setMode("detail");$("compareButton").onclick=()=>setMode("compare");$("rawButton").onclick=()=>setMode("raw");
+setControls();render();
+</script></body></html>
