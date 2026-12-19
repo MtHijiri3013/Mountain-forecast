@@ -122,7 +122,7 @@ def switch_source_ok(exc):
         return True
     if isinstance(exc, requests.HTTPError):
         # Missing replica object or transient service error, not auth/throttling.
-        return exc.response is not None and exc.response.status_code in {404, 500, 502, 503, 504}
+        return exc.response is not None and exc.response.status_code in {404, 408, 500, 502, 503, 504}
     return False
 
 def range_get(url, start, end):
@@ -153,18 +153,43 @@ def range_get(url, start, end):
             time.sleep(delay)
     raise RuntimeError("Range download failed")
 
+INDEXED_ORIGINS = ("ecmwf", "aws", "google")
+
+def fetch_index(url, source, step):
+    retry_statuses = {408, 429, 500, 502, 503, 504}
+    for attempt in range(4):
+        retry_after = ""
+        try:
+            response = requests.get(url, timeout=(20, 60))
+            response.raise_for_status()
+            entries = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+            if not entries:
+                raise IndexedTransferError("Empty ECMWF index")
+            return entries
+        except requests.HTTPError as exc:
+            if exc.response is None or exc.response.status_code not in retry_statuses or attempt == 3:
+                raise
+            reason = f"HTTP {exc.response.status_code}"
+            retry_after = exc.response.headers.get("Retry-After", "")
+        except (ValueError, *TRANSFER_ERRORS) as exc:
+            if attempt == 3:
+                if isinstance(exc, ValueError):
+                    raise IndexedTransferError("Invalid ECMWF index") from exc
+                raise
+            reason = type(exc).__name__
+        delay = max(5 * (2 ** attempt), int(retry_after) if retry_after.isdigit() else 0)
+        if delay > 120:
+            response.raise_for_status()
+        print(f"{step:03d}h [{source}] index: {reason}; retry in {delay}s", flush=True)
+        time.sleep(delay)
+
 def fetch_indexed_step(client, run, step, path, source):
     """Read each origin's own index; offsets are never shared between origins."""
     day = run.strftime("%Y%m%d")
     hour = run.strftime("%H")
     base = (f"{client.url.rstrip('/')}/{day}/{hour}z/ifs/0p25/oper/"
             f"{day}{hour}0000-{step}h-oper-fc")
-    response = requests.get(base + ".index", timeout=(20, 60))
-    response.raise_for_status()
-    try:
-        entries = [json.loads(line) for line in response.text.splitlines() if line.strip()]
-    except (ValueError, UnicodeError) as exc:
-        raise IndexedTransferError("Invalid ECMWF index") from exc
+    entries = fetch_index(base + ".index", source, step)
     wanted = [e for e in entries if e["levtype"] != "pl" or
               int(e["levelist"]) in PRESSURE_LEVELS]
     if not wanted:
@@ -196,7 +221,7 @@ def fetch_indexed_step(client, run, step, path, source):
     return path.stat().st_size
 
 def fetch_step(client, run, step, path, source):
-    if source in {"ecmwf", "aws"}:
+    if source in INDEXED_ORIGINS:
         return fetch_indexed_step(client, run, step, path, source)
     # Other ECMWF official mirrors still use the public client interface.
     common = dict(date=run.strftime("%Y%m%d"), time=run.hour,
@@ -258,32 +283,36 @@ def make_client(source):
                   maximum_retries=3, retry_after=30)
 
 def select_run(source):
-    client = make_client(source)
-    try:
-        run = client.latest(stream="oper", type="fc", step=360)
-    except (requests.RequestException, IndexedTransferError) as exc:
-        if source != "ecmwf" or not switch_source_ok(exc):
-            raise
-        print(f"ECMWF catalogue unavailable ({exc}); checking official AWS replica", flush=True)
-        source = "aws"
-        client = make_client(source)
-        run = client.latest(stream="oper", type="fc", step=360)
-    return run.replace(tzinfo=timezone.utc), client, source
+    candidates = INDEXED_ORIGINS if source == "ecmwf" else (source,)
+    for i, candidate in enumerate(candidates):
+        client = make_client(candidate)
+        try:
+            run = client.latest(stream="oper", type="fc", step=360)
+            return run.replace(tzinfo=timezone.utc), client, candidate
+        except (requests.RequestException, IndexedTransferError) as exc:
+            if i+1 == len(candidates) or not switch_source_ok(exc):
+                raise
+            print(f"{candidate} catalogue unavailable ({exc}); checking {candidates[i+1]}", flush=True)
 
 def fetch_with_mirror(client, run, step, path, active_source, fallback_enabled):
-    try:
-        return fetch_step(client, run, step, path, active_source), client, active_source
-    except (requests.RequestException, IndexedTransferError) as exc:
-        if not fallback_enabled or active_source != "ecmwf" or not switch_source_ok(exc):
-            raise
-        print(
-            f"{step:03d}h: official AWS replica after {type(exc).__name__}; "
-            f"same forecast initialization {run.isoformat()}",
-            flush=True,
-        )
-        client = make_client("aws")
-        size = fetch_step(client, run, step, path, "aws")
-        return size, client, "aws"
+    candidates = (
+        INDEXED_ORIGINS[INDEXED_ORIGINS.index(active_source):]
+        if fallback_enabled and active_source in INDEXED_ORIGINS else (active_source,)
+    )
+    for i, source in enumerate(candidates):
+        if i:
+            client = make_client(source)
+        try:
+            size = fetch_step(client, run, step, path, source)
+            return size, client, source
+        except (requests.RequestException, IndexedTransferError) as exc:
+            if i+1 == len(candidates) or not switch_source_ok(exc):
+                raise
+            print(
+                f"{step:03d}h [{source}] failed ({exc}); trying official mirror {candidates[i+1]}, "
+                f"same forecast initialization {run.isoformat()}",
+                flush=True,
+            )
 
 def main():
     parser=argparse.ArgumentParser()
