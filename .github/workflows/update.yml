@@ -10,9 +10,9 @@ on:
         options: [full, short]
         default: full
   schedule:
-    # Full: 05:00 and 17:00 JST; short: 10:00 and 22:00 JST.
-    - cron: '0 8,20 * * *'
-    - cron: '0 1,13 * * *'
+    # Full: 04:55 and 16:55 JST; short: 09:55 and 21:55 JST.
+    - cron: '55 7,19 * * *'
+    - cron: '55 0,12 * * *'
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
     outputs:
       pages_artifact: ${{ steps.artifact_name.outputs.name }}
     env:
-      UPDATE_MODE: ${{ (github.event.schedule == '0 1,13 * * *' || inputs.mode == 'short') && 'short' || 'full' }}
+      UPDATE_MODE: ${{ (github.event.schedule == '55 0,12 * * *' || inputs.mode == 'short') && 'short' || 'full' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
